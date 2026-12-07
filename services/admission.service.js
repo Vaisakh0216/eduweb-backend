@@ -12,6 +12,17 @@ const {
   cleanObject,
 } = require('../utils/helpers');
 const { ROLES } = require('../utils/constants');
+const gocService = require('./goc.service');
+
+// GOC accrues once an admission's commission is fully received. A GOC sync
+// failure must never break the payment/admission operation that triggered it.
+const syncGoc = async (admission) => {
+  try {
+    await gocService.syncAdmission(admission);
+  } catch (err) {
+    console.error(`GOC sync failed for admission ${admission?._id || admission}:`, err.message);
+  }
+};
 
 class AdmissionService {
   async create(data, createdBy) {
@@ -86,6 +97,14 @@ class AdmissionService {
       'admissionDate'
     );
     filter = { ...filter, ...dateFilter };
+
+    // Converted (confirmed) date range filter
+    const confirmedDateFilter = buildDateRangeFilter(
+      query.confirmedStartDate,
+      query.confirmedEndDate,
+      'confirmedAt'
+    );
+    filter = { ...filter, ...confirmedDateFilter };
 
     let selectFields = '-__v';
     if (hideServiceCharge) {
@@ -200,6 +219,7 @@ class AdmissionService {
     Object.assign(admission, cleanObject(data));
     admission.updatedBy = updatedBy;
     await admission.save();
+    await syncGoc(admission);
 
     return admission.populate([
       { path: 'branchId', select: 'name code' },
@@ -552,6 +572,7 @@ class AdmissionService {
     }
 
     await admission.save();
+    await syncGoc(admission);
   }
 
   async delete(id, deletedBy) {
@@ -565,6 +586,7 @@ class AdmissionService {
     admission.deletedAt = new Date();
     admission.deletedBy = deletedBy;
     await admission.save();
+    await syncGoc(admission);
 
     return true;
   }

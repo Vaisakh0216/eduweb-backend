@@ -33,6 +33,8 @@ const admissionSchema = new mongoose.Schema(
       enum: Object.values(ADMISSION_STATUS),
       default: ADMISSION_STATUS.PENDING,
     },
+    // When the admission was converted (moved to Confirmed); maintained by a pre-save hook
+    confirmedAt: Date,
     referralSource: {
       type: String,
       enum: REFERRAL_SOURCES,
@@ -441,6 +443,18 @@ admissionSchema.pre('save', async function (next) {
   next();
 });
 
+// Stamp the conversion date when status becomes Confirmed; clear it if it moves away
+admissionSchema.pre('save', function (next) {
+  if (this.isNew || this.isModified('admissionStatus')) {
+    if (this.admissionStatus === ADMISSION_STATUS.CONFIRMED) {
+      if (!this.confirmedAt) this.confirmedAt = new Date();
+    } else {
+      this.confirmedAt = undefined;
+    }
+  }
+  next();
+});
+
 // Calculate total fee before save
 admissionSchema.pre('save', function (next) {
   const fees = this.fees;
@@ -509,6 +523,7 @@ admissionSchema.virtual('studentFullName').get(function () {
 admissionSchema.index({ branchId: 1 });
 admissionSchema.index({ admissionStatus: 1 });
 admissionSchema.index({ admissionDate: -1 });
+admissionSchema.index({ confirmedAt: -1 });
 admissionSchema.index({ collegeId: 1 });
 admissionSchema.index({ courseId: 1 });
 admissionSchema.index({ 'student.phone': 1 });

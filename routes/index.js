@@ -15,5 +15,6 @@ router.use('/daybook', require('./daybook.routes'));
 router.use('/cashbook', require('./cashbook.routes'));
 router.use('/dashboard', require('./dashboard.routes'));
 router.use('/journals', require('./journal.routes'));
+router.use('/goc', require('./goc.routes'));
 
 module.exports = router;

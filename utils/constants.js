@@ -118,6 +118,7 @@ module.exports = {
     'capital_withdrawal_partner',
     'internal_transfer',
     'profit_share_payment',
+    'goc_transfer',
   ],
 
   DAYBOOK_CATEGORIES_CONFIG: {
@@ -158,6 +159,25 @@ module.exports = {
     capital_withdrawal_partner: { type: 'expense' },
     internal_transfer: { type: 'transfer' },
     profit_share_payment: { type: 'expense' },
+    goc_transfer: { type: 'expense' },
+  },
+
+  // GOC (profit pool) — a share of each admission's net profit, accrued once its
+  // commission is fully received, transferred to the GOC account, then split.
+  GOC_CONFIG: {
+    PERCENTAGE: 10, // % of each admission's net profit that goes to the GOC account
+    SHARES: [
+      { key: 'bathery', name: 'Bathery GOC', percentage: 25 },
+      { key: 'mysore', name: 'Mysore GOC', percentage: 25 },
+      { key: 'kottarakkara', name: 'Kottarakkara GOC', percentage: 25 },
+      { key: 'others', name: 'Others GOC', percentage: 25 },
+    ],
+  },
+
+  GOC_CONTRIBUTION_STATUS: {
+    PENDING: 'pending',         // Commission received, GOC share not yet transferred
+    TRANSFERRED: 'transferred', // Moved to the GOC account, awaiting final distribution
+    DISTRIBUTED: 'distributed', // Included in a GOC distribution
   },
 
   JOURNAL_TYPES: {
