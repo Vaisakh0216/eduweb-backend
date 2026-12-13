@@ -25,16 +25,23 @@ const recordTransfer = async (req, res, next) => {
   } catch (error) { next(error); }
 };
 
+const updateTransfer = async (req, res, next) => {
+  try {
+    const contribution = await gocService.updateTransfer(req.params.id, req.body, req.user._id);
+    res.status(200).json({ success: true, message: 'GOC transfer updated', data: contribution });
+  } catch (error) { next(error); }
+};
+
 const reverseTransfer = async (req, res, next) => {
   try {
-    const contribution = await gocService.reverseTransfer(req.params.id, req.user._id);
+    const contribution = await gocService.reverseTransfer(req.params.id, req.user._id, req.body?.reason);
     res.status(200).json({ success: true, message: 'GOC transfer reversed', data: contribution });
   } catch (error) { next(error); }
 };
 
 const sync = async (req, res, next) => {
   try {
-    const result = await gocService.syncAll();
+    const result = await gocService.syncAll(req.user._id);
     res.status(200).json({ success: true, message: 'GOC contributions synced', data: result });
   } catch (error) { next(error); }
 };
@@ -71,6 +78,7 @@ module.exports = {
   getSummary,
   getContributions,
   recordTransfer,
+  updateTransfer,
   reverseTransfer,
   sync,
   createDistribution,

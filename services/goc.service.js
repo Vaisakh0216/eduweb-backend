@@ -14,7 +14,7 @@ const {
   PAYMENT_MODES,
 } = require('../utils/constants');
 
-const { PENDING, TRANSFERRED, DISTRIBUTED } = GOC_CONTRIBUTION_STATUS;
+const { PENDING, TRANSFERRED, REVERSED, DISTRIBUTED } = GOC_CONTRIBUTION_STATUS;
 
 class GocService {
   /**
@@ -93,56 +93,94 @@ class GocService {
   }
 
   /**
-   * Create / refresh / drop the GOC contribution for an admission.
-   * Called whenever an admission's payments or commission change.
-   * Contributions already transferred are never changed automatically,
-   * because that money has already moved.
+   * Create / refresh / drop the GOC contribution for an admission and keep its
+   * automatic transfer in step. Called whenever an admission's payments or
+   * commission change.
+   *  - Newly eligible            → created and transferred to the GOC account automatically
+   *  - Transferred, amount moved → the daybook transfer is adjusted
+   *  - No longer eligible        → the transfer is undone and the record removed
+   *  - Reversed by a user        → amounts kept current, but never re-transferred automatically
+   *  - Distributed               → never touched
    */
-  async syncAdmission(admissionOrId) {
+  async syncAdmission(admissionOrId, userId) {
     const admission = admissionOrId instanceof Admission
       ? admissionOrId
       : await Admission.findById(admissionOrId).setOptions({ includeDeleted: true });
     if (!admission) return null;
+    const actor = userId || admission.updatedBy || admission.createdBy;
 
     const existing = await GocContribution.findOne({ admissionId: admission._id });
-    if (existing && existing.status !== PENDING) return existing;
-    if (!admission.branchId) return null;
+    if (existing?.status === DISTRIBUTED) return existing;
+    if (!admission.branchId) return existing;
 
     const eligible = await this.isCommissionReceived(admission);
     const breakdown = eligible ? this.calculateBreakdown(admission) : null;
 
-    // No longer eligible (payment removed, status changed...) or nothing to share
+    // No longer eligible (payment removed, cancelled...) or nothing to share
     if (!eligible || breakdown.gocAmount <= 0) {
-      if (existing) await existing.deleteOne();
+      if (existing) {
+        if (existing.status === TRANSFERRED) await this._removeDaybookEntry(existing, actor);
+        await existing.deleteOne();
+      }
       return null;
     }
 
-    if (existing) {
-      Object.assign(existing, breakdown, { branchId: admission.branchId });
-      return existing.save();
+    let contribution = existing;
+    if (!contribution) {
+      try {
+        contribution = await GocContribution.create({
+          admissionId: admission._id,
+          branchId: admission.branchId,
+          ...breakdown,
+          eligibleAt: await this.commissionReceivedDate(admission),
+        });
+      } catch (err) {
+        if (err.code === 11000) return GocContribution.findOne({ admissionId: admission._id });
+        throw err;
+      }
+    } else {
+      const amountChanged = contribution.gocAmount !== breakdown.gocAmount;
+      Object.assign(contribution, breakdown, { branchId: admission.branchId });
+      await contribution.save();
+      if (contribution.status === TRANSFERRED && amountChanged && contribution.transfer?.daybookEntryId) {
+        await DaybookService.update(contribution.transfer.daybookEntryId.toString(), { amount: breakdown.gocAmount }, actor);
+      }
     }
 
-    return GocContribution.create({
-      admissionId: admission._id,
-      branchId: admission.branchId,
-      ...breakdown,
-      eligibleAt: await this.commissionReceivedDate(admission),
-    });
+    // Transfer automatically, unless a user reversed it on purpose
+    if (contribution.status === PENDING) {
+      try {
+        contribution = await this._transfer(contribution, this._autoTransferDetails(contribution, admission), actor, true);
+      } catch (err) {
+        // Stays pending; it can be transferred manually or picked up by the next sync
+        console.error(`GOC auto-transfer failed for admission ${admission.admissionNo}:`, err.message);
+      }
+    }
+    return contribution;
+  }
+
+  _autoTransferDetails(contribution, admission) {
+    return {
+      transactionRef: `GOC-${admission.admissionNo}`,
+      transferDate: contribution.eligibleAt || new Date(),
+      paymentMode: GOC_CONFIG.AUTO_TRANSFER_MODE,
+      notes: 'Automatic transfer on commission received',
+    };
   }
 
   /** Re-check every admission that has a commission (backfill / repair). */
-  async syncAll() {
+  async syncAll(userId) {
     const ids = await Admission.distinct('_id', {
       admissionStatus: { $ne: ADMISSION_STATUS.CANCELLED },
       'serviceCharge.agreed': { $gt: 0 },
     });
-    // Also revisit admissions that have a pending contribution but may no longer qualify
-    const pendingIds = await GocContribution.distinct('admissionId', { status: PENDING });
-    const all = [...new Set([...ids, ...pendingIds].map(String))];
+    // Also revisit existing records whose admission may no longer qualify
+    const existingIds = await GocContribution.distinct('admissionId', { status: { $ne: DISTRIBUTED } });
+    const all = [...new Set([...ids, ...existingIds].map(String))];
 
     let active = 0;
     for (const id of all) {
-      if (await this.syncAdmission(id)) active++;
+      if (await this.syncAdmission(id, userId)) active++;
     }
     return { checked: all.length, contributions: active };
   }
@@ -158,6 +196,7 @@ class GocService {
         .populate('admissionId', 'admissionNo student.firstName student.lastName academicYear')
         .populate('branchId', 'name code')
         .populate('transfer.transferredBy', 'firstName lastName')
+        .populate('reversal.reversedBy', 'firstName lastName')
         .sort({ eligibleAt: -1 })
         .skip(skip)
         .limit(limit),
@@ -167,50 +206,110 @@ class GocService {
     return formatPaginationResponse(data, total, page, limit);
   }
 
-  /**
-   * Record the transfer of a contribution's GOC amount to the GOC account.
-   * Reference number, date and mode of payment are mandatory.
-   */
-  async recordTransfer(id, data, userId) {
-    const { transactionRef, transferDate, paymentMode, notes } = data;
+  _validateTransferDetails({ transactionRef, transferDate, paymentMode }) {
     if (!transactionRef?.trim()) throw new AppError('Transaction reference number is required', 400);
-    if (!transferDate) throw new AppError('Transfer date is required', 400);
+    if (!transferDate || Number.isNaN(new Date(transferDate).getTime())) throw new AppError('Transfer date is required', 400);
     if (!PAYMENT_MODES.includes(paymentMode)) {
       throw new AppError(`Payment mode must be one of: ${PAYMENT_MODES.join(', ')}`, 400);
     }
+  }
 
-    const contribution = await GocContribution.findById(id).populate('admissionId', 'admissionNo');
-    if (!contribution) throw new AppError('GOC contribution not found', 404);
-    if (contribution.status !== PENDING) throw new AppError('This GOC amount has already been transferred', 400);
-
-    const date = new Date(transferDate);
-    const daybookEntry = await DaybookService.create({
-      date,
+  async _createDaybookEntry(contribution, details, userId) {
+    const admission = await Admission.findById(contribution.admissionId)
+      .setOptions({ includeDeleted: true }).select('admissionNo');
+    return DaybookService.create({
+      date: new Date(details.transferDate),
       branchId: contribution.branchId,
       category: 'goc_transfer',
       transactionType: 'expense',
-      account: paymentMode === 'Cash' ? 'Cash' : 'Bank',
+      account: details.paymentMode === 'Cash' ? 'Cash' : 'Bank',
       amount: contribution.gocAmount,
-      transactionRef: transactionRef.trim(),
-      admissionId: contribution.admissionId._id,
-      description: `GOC transfer (${contribution.gocPercentage}% of net profit) - ${contribution.admissionId.admissionNo}`,
-      remarks: notes,
+      transactionRef: details.transactionRef.trim(),
+      admissionId: contribution.admissionId,
+      description: `GOC transfer (${contribution.gocPercentage}% of net profit) - ${admission?.admissionNo || ''}`,
+      remarks: details.notes,
     }, userId);
+  }
 
-    contribution.status = TRANSFERRED;
-    contribution.transfer = {
-      transactionRef: transactionRef.trim(),
-      transferDate: date,
-      paymentMode,
-      notes,
+  async _removeDaybookEntry(contribution, userId) {
+    if (contribution.transfer?.daybookEntryId) {
+      await DaybookService.delete(contribution.transfer.daybookEntryId.toString(), userId);
+    }
+  }
+
+  /**
+   * Move a pending/reversed contribution to the GOC account. The status is
+   * claimed atomically first so two concurrent calls can't create two entries.
+   */
+  async _transfer(contribution, details, userId, isAutomatic) {
+    this._validateTransferDetails(details);
+    const claimed = await GocContribution.findOneAndUpdate(
+      { _id: contribution._id, status: { $in: [PENDING, REVERSED] } },
+      { $set: { status: TRANSFERRED } },
+      { new: true }
+    );
+    if (!claimed) throw new AppError('This GOC amount has already been transferred', 400);
+
+    let daybookEntry;
+    try {
+      daybookEntry = await this._createDaybookEntry(claimed, details, userId);
+    } catch (err) {
+      await GocContribution.updateOne({ _id: claimed._id }, { $set: { status: contribution.status } });
+      throw err;
+    }
+
+    claimed.transfer = {
+      transactionRef: details.transactionRef.trim(),
+      transferDate: new Date(details.transferDate),
+      paymentMode: details.paymentMode,
+      notes: details.notes,
+      isAutomatic: !!isAutomatic,
       daybookEntryId: daybookEntry._id,
+      transferredBy: userId,
+    };
+    return claimed.save();
+  }
+
+  /** Manual transfer of a pending amount, or revive of a reversed one. */
+  async recordTransfer(id, data, userId) {
+    const contribution = await GocContribution.findById(id);
+    if (!contribution) throw new AppError('GOC contribution not found', 404);
+    if (![PENDING, REVERSED].includes(contribution.status)) {
+      throw new AppError('This GOC amount has already been transferred', 400);
+    }
+    return this._transfer(contribution, data, userId, false);
+  }
+
+  /** Correct the reference no, date, mode or notes of a transfer (e.g. the real bank ref). */
+  async updateTransfer(id, data, userId) {
+    this._validateTransferDetails(data);
+    const contribution = await GocContribution.findById(id);
+    if (!contribution) throw new AppError('GOC contribution not found', 404);
+    if (contribution.status === DISTRIBUTED) throw new AppError('Already distributed; transfer details are locked', 400);
+    if (contribution.status !== TRANSFERRED) throw new AppError('This GOC amount has not been transferred', 400);
+
+    // Recreate the daybook entry so a Cash ↔ Bank change also fixes the cashbook
+    const newEntry = await this._createDaybookEntry(contribution, data, userId);
+    await this._removeDaybookEntry(contribution, userId);
+
+    contribution.transfer = {
+      ...contribution.transfer.toObject(),
+      transactionRef: data.transactionRef.trim(),
+      transferDate: new Date(data.transferDate),
+      paymentMode: data.paymentMode,
+      notes: data.notes,
+      isAutomatic: false,
+      daybookEntryId: newEntry._id,
       transferredBy: userId,
     };
     return contribution.save();
   }
 
-  /** Undo a transfer recorded by mistake (only before it is distributed). */
-  async reverseTransfer(id, userId) {
+  /**
+   * Reverse a transfer (only before it is distributed). It stays reversed —
+   * automatic sync will not transfer it again — until someone revives it.
+   */
+  async reverseTransfer(id, userId, reason) {
     const contribution = await GocContribution.findById(id);
     if (!contribution) throw new AppError('GOC contribution not found', 404);
     if (contribution.status === DISTRIBUTED) {
@@ -218,15 +317,15 @@ class GocService {
     }
     if (contribution.status !== TRANSFERRED) throw new AppError('This GOC amount has not been transferred', 400);
 
-    if (contribution.transfer?.daybookEntryId) {
-      await DaybookService.delete(contribution.transfer.daybookEntryId.toString(), userId);
-    }
-    contribution.status = PENDING;
+    await this._removeDaybookEntry(contribution, userId);
+    contribution.status = REVERSED;
     contribution.transfer = undefined;
+    contribution.reversal = { reversedAt: new Date(), reversedBy: userId, reason };
     await contribution.save();
 
-    // Amounts may have changed while it was locked as transferred
-    return this.syncAdmission(contribution.admissionId);
+    // Refresh amounts in case they changed
+    await this.syncAdmission(contribution.admissionId, userId);
+    return GocContribution.findById(id);
   }
 
   splitAmount(total) {
@@ -268,7 +367,8 @@ class GocService {
       totalNetProfit: sum('netProfit'),
       totalGoc: sum('gocAmount'),
       totalCompany: sum('companyAmount'),
-      pendingTransfer: byStatus[PENDING],     // accrued, not yet moved to the GOC account
+      pendingTransfer: byStatus[PENDING],     // automatic transfer not done yet (or failed)
+      reversed: byStatus[REVERSED],           // reversed by a user, waiting to be revived
       gocAccountBalance: byStatus[TRANSFERRED], // in the GOC account, awaiting distribution
       distributed: byStatus[DISTRIBUTED],
       distributionPreview: this.splitAmount(gocBalance),

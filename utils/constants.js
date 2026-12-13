@@ -86,6 +86,7 @@ module.exports = {
     'water_bill',
     'office_rent',
     'salary',
+    'daily_wage',
     'paid_to_college',
     'paid_to_agent',
     'received_from_student',
@@ -127,6 +128,7 @@ module.exports = {
     water_bill: { type: 'expense' },
     office_rent: { type: 'expense' },
     salary: { type: 'expense' },
+    daily_wage: { type: 'expense' },
     paid_to_college: { type: 'expense' },
     paid_to_agent: { type: 'expense' },
     received_from_student: { type: 'income' },
@@ -166,6 +168,7 @@ module.exports = {
   // commission is fully received, transferred to the GOC account, then split.
   GOC_CONFIG: {
     PERCENTAGE: 10, // % of each admission's net profit that goes to the GOC account
+    AUTO_TRANSFER_MODE: 'BankTransfer', // Mode recorded for automatic transfers (Bank account)
     SHARES: [
       { key: 'bathery', name: 'Bathery GOC', percentage: 25 },
       { key: 'mysore', name: 'Mysore GOC', percentage: 25 },
@@ -175,8 +178,9 @@ module.exports = {
   },
 
   GOC_CONTRIBUTION_STATUS: {
-    PENDING: 'pending',         // Commission received, GOC share not yet transferred
+    PENDING: 'pending',         // Commission received, automatic transfer not done yet (or failed)
     TRANSFERRED: 'transferred', // Moved to the GOC account, awaiting final distribution
+    REVERSED: 'reversed',       // Transfer reversed by a user; not re-transferred until revived
     DISTRIBUTED: 'distributed', // Included in a GOC distribution
   },
 

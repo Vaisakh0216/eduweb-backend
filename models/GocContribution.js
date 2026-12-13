@@ -38,8 +38,16 @@ const gocContributionSchema = new mongoose.Schema(
       transferDate: Date,
       paymentMode: { type: String, enum: PAYMENT_MODES },
       notes: { type: String, trim: true },
+      isAutomatic: { type: Boolean, default: false },
       daybookEntryId: { type: mongoose.Schema.Types.ObjectId, ref: 'Daybook' },
       transferredBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    },
+
+    // Last reversal, kept so the history shows why it is not in the GOC account
+    reversal: {
+      reversedAt: Date,
+      reversedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      reason: { type: String, trim: true },
     },
 
     distributionId: {

@@ -10,8 +10,9 @@ router.get('/summary', gocController.getSummary);
 router.post('/sync', gocController.sync);
 
 router.get('/contributions', gocController.getContributions);
-router.post('/contributions/:id/transfer', gocController.recordTransfer);
-router.delete('/contributions/:id/transfer', gocController.reverseTransfer);
+router.post('/contributions/:id/transfer', gocController.recordTransfer); // manual transfer / revive
+router.put('/contributions/:id/transfer', gocController.updateTransfer);  // edit ref, date, mode, notes
+router.post('/contributions/:id/reverse', gocController.reverseTransfer);
 
 router.get('/distributions', gocController.getDistributions);
 router.post('/distributions', gocController.createDistribution);

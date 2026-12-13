@@ -111,7 +111,7 @@ class DashboardService {
 
     // Operating expense categories — overhead costs only, excludes consultant payouts
     const operatingExpenseCategories = [
-      'electricity_bill', 'water_bill', 'office_rent', 'salary', 'misc',
+      'electricity_bill', 'water_bill', 'office_rent', 'salary', 'daily_wage', 'misc',
       'wifi_phone_bill', 'recharge', 'food_refreshment', 'stationery', 'printing',
       'maintenance', 'advertisement_marketing', 'college_visit', 'field_work',
       'data_collection', 'donation',

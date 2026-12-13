@@ -246,7 +246,76 @@ const getOpeningBalance = async (req, res, next) => {
   }
 };
 
+// ── Monthly expense bulk upload (Excel) ─────────────────────
+const daybookBulkService = require('../services/daybookBulk.service');
+
+const bulkExpenseTemplate = async (req, res, next) => {
+  try {
+    const year = Number(req.query.year) || new Date().getFullYear();
+    const buffer = await daybookBulkService.template(year);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="monthly-expenses-${year}.xlsx"`);
+    res.send(Buffer.from(buffer));
+  } catch (error) {
+    next(error);
+  }
+};
+
+const bulkExpensePreview = async (req, res, next) => {
+  try {
+    const result = await daybookBulkService.preview({
+      buffer: req.file?.buffer,
+      branchId: req.body.branchId,
+      year: req.body.year,
+      sheetName: req.body.sheetName || undefined,
+    });
+    res.status(200).json({ success: true, data: { ...result, columnsAvailable: daybookBulkService.getColumns() } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const bulkExpenseImport = async (req, res, next) => {
+  try {
+    const result = await daybookBulkService.import(req.body, req.user._id);
+    res.status(201).json({
+      success: true,
+      message: `${result.created} expense entries created`,
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const expenseClearSummary = async (req, res, next) => {
+  try {
+    const result = await daybookBulkService.expenseSummary(req.query);
+    res.status(200).json({ success: true, data: result });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const clearExpenses = async (req, res, next) => {
+  try {
+    const { branchId, year, hard } = req.query;
+    const result = await daybookBulkService.clearExpenses(
+      { branchId, year, hard: hard === 'true' },
+      req.user._id
+    );
+    res.status(200).json({ success: true, message: result.message, data: { deletedCount: result.deletedCount } });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
+  expenseClearSummary,
+  clearExpenses,
+  bulkExpenseTemplate,
+  bulkExpensePreview,
+  bulkExpenseImport,
   create,
   findAll,
   setOpeningBalance,

@@ -1,5 +1,7 @@
 const express = require('express');
+const multer = require('multer');
 const router = express.Router();
+const AppError = require('../utils/AppError');
 const { daybookController } = require('../controllers');
 const {
   authenticate,
@@ -13,6 +15,16 @@ const { ROLES } = require('../utils/constants');
 const { createS3Upload } = require('../utils/s3');
 
 const upload = createS3Upload('daybook');
+
+// Excel files for bulk upload are parsed in memory, never stored
+const excelUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ok = /\.xlsx$/i.test(file.originalname);
+    cb(ok ? null : new AppError('Please upload an Excel (.xlsx) file', 400), ok);
+  },
+});
 
 router.get(
   '/:id/attachments/:attachmentId',
@@ -48,6 +60,42 @@ router.post(
 router.get(
   '/opening-balance/:branchId',
   daybookController.getOpeningBalance
+);
+
+// Monthly expense bulk upload (Excel). Multer runs before checkBranchAccess so
+// branchId in the multipart body is available to it.
+router.get(
+  '/bulk-expenses/template',
+  authorize(ROLES.SUPER_ADMIN, ROLES.ADMIN),
+  daybookController.bulkExpenseTemplate
+);
+
+router.post(
+  '/bulk-expenses/preview',
+  authorize(ROLES.SUPER_ADMIN, ROLES.ADMIN),
+  excelUpload.single('file'),
+  checkBranchAccess('branchId'),
+  daybookController.bulkExpensePreview
+);
+
+// Clear only the sheet's expense categories (super admin, like Clear Daybook)
+router.get(
+  '/clear-expenses/summary',
+  authorize(ROLES.SUPER_ADMIN),
+  daybookController.expenseClearSummary
+);
+
+router.delete(
+  '/clear-expenses',
+  authorize(ROLES.SUPER_ADMIN),
+  daybookController.clearExpenses
+);
+
+router.post(
+  '/bulk-expenses/import',
+  authorize(ROLES.SUPER_ADMIN, ROLES.ADMIN),
+  checkBranchAccess('branchId'),
+  daybookController.bulkExpenseImport
 );
 
 router.post(
