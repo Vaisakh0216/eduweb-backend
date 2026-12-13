@@ -7,6 +7,7 @@ const Cashbook = require('../models/Cashbook');
 const DaybookService = require('./daybook.service');
 const AppError = require('../utils/AppError');
 const { DAYBOOK_CATEGORIES_CONFIG } = require('../utils/constants');
+const { reserveVoucherNumbers } = require('../utils/helpers');
 
 /**
  * Monthly expense bulk upload from an Excel sheet laid out as:
@@ -241,7 +242,7 @@ class DaybookBulkService {
     if (!Array.isArray(entries) || !entries.length) throw new AppError('Nothing to import', 400);
     if (entries.length > 12 * COLUMNS.length) throw new AppError('Too many entries', 400);
 
-    const branch = await Branch.findById(branchId).select('name');
+    const branch = await Branch.findById(branchId).select('name code');
     if (!branch) throw new AppError('Branch not found', 404);
 
     const seen = new Set();
@@ -258,46 +259,104 @@ class DaybookBulkService {
     });
 
     const existing = await this.findExisting(branchId, y, [...new Set(clean.map((e) => e.category))]);
-    const created = [];
     const skipped = [];
-    const failed = [];
-
-    for (const e of clean.sort((a, b) => a.month - b.month)) {
+    const toCreate = [];
+    clean.sort((a, b) => a.month - b.month).forEach((e) => {
       if (skipExisting && existing[`${e.month}:${e.category}`]) {
         skipped.push({ ...e, reason: 'Entry already exists for this month' });
-        continue;
+      } else {
+        toCreate.push(e);
       }
-      try {
-        const entry = await DaybookService.create({
-          date: entryDate(y, e.month),
-          branchId,
+    });
+
+    if (toCreate.length) await this._insertEntries(toCreate, { branch, year: y, account }, userId);
+
+    return {
+      created: toCreate.length,
+      skipped: skipped.length,
+      failed: 0,
+      totalAmount: toCreate.reduce((sum, e) => sum + e.amount, 0),
+      skippedEntries: skipped.map((s) => ({ ...s, monthLabel: monthLabel(s.month), label: LABELS[s.category] })),
+      failedEntries: [],
+    };
+  }
+
+  /**
+   * Same records DaybookService.create makes per entry (daybook entry, voucher,
+   * cashbook line for Cash), written in a few batched inserts instead of ~9
+   * round trips per entry. All-or-nothing: on failure the batch is rolled back.
+   */
+  async _insertEntries(entries, { branch, year, account }, userId) {
+    const voucherNos = await reserveVoucherNumbers(branch.code, entries.length);
+    const now = new Date();
+
+    const rows = entries.map((e, i) => {
+      const type = DAYBOOK_CATEGORIES_CONFIG[e.category]?.type || 'expense';
+      const date = entryDate(year, e.month);
+      const description = `${LABELS[e.category]} - ${monthLabel(e.month)} ${year}`;
+      const daybookId = new mongoose.Types.ObjectId();
+      const voucherId = new mongoose.Types.ObjectId();
+      return {
+        daybook: {
+          _id: daybookId,
+          date,
+          branchId: branch._id,
           category: e.category,
-          transactionType: DAYBOOK_CATEGORIES_CONFIG[e.category]?.type || 'expense',
+          transactionType: type,
           account,
           amount: e.amount,
           paymentMonth: monthLabel(e.month),
-          description: `${LABELS[e.category]} - ${monthLabel(e.month)} ${y}`,
+          description,
           remarks: 'Monthly expense bulk upload',
-        }, userId);
-        created.push({ ...e, id: entry._id });
-      } catch (err) {
-        failed.push({ ...e, reason: err.message });
-      }
+          voucherId,
+          createdBy: userId,
+        },
+        voucher: {
+          _id: voucherId,
+          voucherNo: voucherNos[i],
+          branchId: branch._id,
+          voucherType: type === 'income' ? 'receipt' : 'payment',
+          amount: e.amount,
+          description,
+          voucherDate: date,
+          referenceType: 'Daybook',
+          referenceId: daybookId,
+          createdBy: userId,
+        },
+        cashbook: account === 'Cash' ? {
+          date,
+          branchId: branch._id,
+          category: e.category,
+          description,
+          credited: type === 'income' ? e.amount : 0,
+          debited: type === 'expense' ? e.amount : 0,
+          runningBalance: 0, // recalculated below
+          remarks: 'Monthly expense bulk upload',
+          voucherId,
+          daybookId,
+          createdBy: userId,
+          createdAt: now,
+        } : null,
+      };
+    });
+
+    const daybookIds = rows.map((r) => r.daybook._id);
+    try {
+      await Daybook.insertMany(rows.map((r) => r.daybook));
+      await Voucher.insertMany(rows.map((r) => r.voucher));
+      const cash = rows.map((r) => r.cashbook).filter(Boolean);
+      if (cash.length) await Cashbook.insertMany(cash);
+    } catch (err) {
+      await Promise.all([
+        Daybook.deleteMany({ _id: { $in: daybookIds } }),
+        Voucher.deleteMany({ _id: { $in: rows.map((r) => r.voucher._id) } }),
+        Cashbook.deleteMany({ daybookId: { $in: daybookIds } }),
+      ]);
+      throw new AppError(`Import failed, nothing was saved: ${err.message}`, 400);
     }
 
     // Entries are back-dated, so rebuild the branch's cash running balances
-    if (account === 'Cash' && created.length) {
-      await DaybookService._recalculateCashbookBalances(branchId);
-    }
-
-    return {
-      created: created.length,
-      skipped: skipped.length,
-      failed: failed.length,
-      totalAmount: created.reduce((sum, e) => sum + e.amount, 0),
-      skippedEntries: skipped.map((s) => ({ ...s, monthLabel: monthLabel(s.month), label: LABELS[s.category] })),
-      failedEntries: failed.map((f) => ({ ...f, monthLabel: monthLabel(f.month), label: LABELS[f.category] })),
-    };
+    if (account === 'Cash') await DaybookService._recalculateCashbookBalances(branch._id);
   }
 
   // ── Clear expenses ───────────────────────────────────────

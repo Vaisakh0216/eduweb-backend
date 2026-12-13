@@ -40,6 +40,15 @@ const formatPaginationResponse = (data, total, page, limit) => {
  * atomically increments so every caller gets a unique sequence number.
  */
 const generateVoucherNumber = async (branchCode) => {
+  const [voucherNo] = await reserveVoucherNumbers(branchCode, 1);
+  return voucherNo;
+};
+
+/**
+ * Reserve `count` consecutive voucher numbers in one atomic step (used by bulk
+ * imports so they don't need a round trip per voucher).
+ */
+const reserveVoucherNumbers = async (branchCode, count) => {
   const year = new Date().getFullYear();
   const counterId = `voucher_${branchCode}_${year}`;
   const prefix = `${branchCode}-${year}`;
@@ -63,14 +72,15 @@ const generateVoucherNumber = async (branchCode) => {
     { upsert: true }
   );
 
-  // Atomically get the next unique sequence number
+  // Atomically claim the next `count` unique sequence numbers
   const counter = await Counter.findOneAndUpdate(
     { _id: counterId },
-    { $inc: { seq: 1 } },
+    { $inc: { seq: count } },
     { new: true }
   );
 
-  return `${prefix}-${String(counter.seq).padStart(6, '0')}`;
+  const first = counter.seq - count + 1;
+  return Array.from({ length: count }, (_, i) => `${prefix}-${String(first + i).padStart(6, '0')}`);
 };
 
 /**
@@ -120,6 +130,7 @@ module.exports = {
   getPaginationOptions,
   formatPaginationResponse,
   generateVoucherNumber,
+  reserveVoucherNumbers,
   buildDateRangeFilter,
   buildSearchFilter,
   cleanObject,

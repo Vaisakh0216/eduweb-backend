@@ -35,6 +35,22 @@ const findAll = async (req, res, next) => {
   }
 };
 
+const exportExcel = async (req, res, next) => {
+  try {
+    const buffer = await admissionService.exportExcel(
+      req.query,
+      req.branchFilter || {},
+      req.hideServiceCharge
+    );
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="admissions-${stamp}.xlsx"`);
+    res.send(Buffer.from(buffer));
+  } catch (error) {
+    next(error);
+  }
+};
+
 const findById = async (req, res, next) => {
   try {
     const admission = await admissionService.findById(
@@ -283,6 +299,7 @@ const updateBonus = async (req, res, next) => {
 module.exports = {
   create,
   findAll,
+  exportExcel,
   findById,
   getAdmissionDetails,
   update,

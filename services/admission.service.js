@@ -41,6 +41,32 @@ class AdmissionService {
 
   async findAll(query, branchFilter, hideServiceCharge = false) {
     const { page, limit, skip } = getPaginationOptions(query);
+    const filter = this.buildListFilter(query, branchFilter);
+
+    let selectFields = '-__v';
+    if (hideServiceCharge) {
+      selectFields += ' -serviceCharge';
+    }
+
+    const [admissions, total] = await Promise.all([
+      Admission.find(filter)
+        .select(selectFields)
+        .populate('branchId', 'name code')
+        .populate('collegeId', 'name code')
+        .populate('courseId', 'name code')
+        .populate('agent.agentId', 'name agentType')
+        .populate('createdBy', 'firstName lastName')
+        .sort({ admissionDate: -1 })
+        .skip(skip)
+        .limit(limit),
+      Admission.countDocuments(filter),
+    ]);
+
+    return formatPaginationResponse(admissions, total, page, limit);
+  }
+
+  /** Same filters as the admissions list (search, branch, status, dates...). */
+  buildListFilter(query, branchFilter) {
     let filter = { ...branchFilter };
 
     // Search
@@ -106,26 +132,108 @@ class AdmissionService {
     );
     filter = { ...filter, ...confirmedDateFilter };
 
-    let selectFields = '-__v';
-    if (hideServiceCharge) {
-      selectFields += ' -serviceCharge';
+    return filter;
+  }
+
+  /**
+   * Excel export of the filtered admissions list (all matching rows, not one page).
+   * Staff get no commission / agent / college-settlement columns.
+   */
+  async exportExcel(query, branchFilter, hideFinancials = false) {
+    const ExcelJS = require('exceljs');
+    const filter = this.buildListFilter(query, branchFilter);
+
+    const admissions = await Admission.find(filter)
+      .select(hideFinancials ? '-serviceCharge -agents -agent.agentFee -collegePayment -bonus' : '-__v')
+      .populate('branchId', 'name code')
+      .populate('collegeId', 'name')
+      .populate('courseId', 'name')
+      .populate('agent.agentId', 'name')
+      .populate('agents.mainAgent.agentId', 'name')
+      .populate('agents.collegeAgent.agentId', 'name')
+      .populate('agents.subAgent.agentId', 'name')
+      .populate('createdBy', 'firstName lastName')
+      .sort({ admissionDate: -1 })
+      .lean();
+
+    const money = { numFmt: '#,##0', width: 14 };
+    const date = { numFmt: 'dd/mm/yyyy', width: 13 };
+    const agentNames = (a) => [a.agents?.mainAgent?.agentId?.name, a.agents?.collegeAgent?.agentId?.name,
+      a.agents?.subAgent?.agentId?.name, a.agent?.agentId?.name].filter(Boolean);
+
+    const columns = [
+      { header: 'Admission No', width: 17, value: (a) => a.admissionNo },
+      { header: 'Admission Date', ...date, value: (a) => a.admissionDate },
+      { header: 'Status', width: 11, value: (a) => a.admissionStatus },
+      { header: 'Converted On', ...date, value: (a) => a.confirmedAt },
+      { header: 'Academic Year', width: 13, value: (a) => a.academicYear },
+      { header: 'Student Name', width: 24, value: (a) => `${a.student?.firstName || ''} ${a.student?.lastName || ''}`.trim() },
+      { header: 'Phone', width: 14, value: (a) => a.student?.phone },
+      { header: 'Parent Phone', width: 14, value: (a) => a.student?.parentsPhone },
+      { header: 'Email', width: 26, value: (a) => a.student?.email },
+      { header: 'Gender', width: 9, value: (a) => a.student?.gender },
+      { header: 'Date of Birth', ...date, value: (a) => a.student?.dob },
+      { header: 'Qualification', width: 14, value: (a) => a.student?.highestQualification },
+      { header: 'City', width: 14, value: (a) => a.student?.address?.city },
+      { header: 'District', width: 14, value: (a) => a.student?.address?.district },
+      { header: 'State', width: 14, value: (a) => a.student?.address?.state },
+      { header: 'Branch', width: 16, value: (a) => a.branchId?.name },
+      { header: 'College', width: 28, value: (a) => a.collegeId?.name },
+      { header: 'Course', width: 28, value: (a) => a.courseId?.name },
+      { header: 'Referral Source', width: 14, value: (a) => a.referralSource },
+      { header: 'Telecaller', width: 14, value: (a) => a.telecallerName },
+      { header: 'Agent(s)', width: 22, value: (a) => agentNames(a).join(', ') },
+      { header: 'First Year Total Fee', ...money, value: (a) => a.fees?.totalFee || 0, total: true },
+      { header: 'Fee Paid', ...money, value: (a) => a.paymentSummary?.studentPaid || 0, total: true },
+      { header: 'Student Due', ...money, value: (a) => a.paymentSummary?.studentDue || 0, total: true },
+      ...(hideFinancials ? [] : [
+        { header: 'SC Agreed', ...money, value: (a) => a.serviceCharge?.agreed || 0, total: true },
+        { header: 'SC Received', ...money, value: (a) => a.serviceCharge?.received || 0, total: true },
+        { header: 'SC Collected by Agent', ...money, value: (a) => a.serviceCharge?.collectedByAgent || 0, total: true },
+        { header: 'SC Due', ...money, value: (a) => a.serviceCharge?.due || 0, total: true },
+        { header: 'Agent Commission', ...money, value: (a) => a.agents?.totalAgentFee || a.agent?.agentFee || 0, total: true },
+        { header: 'Agent Paid', ...money, value: (a) => a.paymentSummary?.agentPaid || 0, total: true },
+        { header: 'Agent Due', ...money, value: (a) => a.paymentSummary?.agentDue || 0, total: true },
+        { header: 'Due to College', ...money, value: (a) => a.collegePayment?.totalDueToCollege || 0, total: true },
+        { header: 'Paid to College', ...money, value: (a) => a.collegePayment?.paidToCollege || 0, total: true },
+        { header: 'Balance to College', ...money, value: (a) => a.collegePayment?.balanceDueToCollege || 0, total: true },
+      ]),
+      { header: 'Created By', width: 18, value: (a) => (a.createdBy ? `${a.createdBy.firstName} ${a.createdBy.lastName}` : '') },
+      { header: 'Notes', width: 30, value: (a) => a.notes },
+    ];
+
+    const workbook = new ExcelJS.Workbook();
+    workbook.calcProperties.fullCalcOnLoad = true; // totals always recalculated on open
+    const sheet = workbook.addWorksheet('Admissions');
+    sheet.columns = columns.map((c, i) => ({ header: c.header, key: `c${i}`, width: c.width, style: c.numFmt ? { numFmt: c.numFmt } : {} }));
+
+    const header = sheet.getRow(1);
+    header.font = { bold: true };
+    header.alignment = { vertical: 'middle', wrapText: true };
+    header.height = 30;
+    header.eachCell((cell) => {
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFEFEF' } };
+    });
+
+    admissions.forEach((a) => {
+      sheet.addRow(Object.fromEntries(columns.map((c, i) => [`c${i}`, c.value(a) ?? ''])));
+    });
+
+    if (admissions.length) {
+      const last = admissions.length + 1;
+      const totals = { c0: `TOTAL (${admissions.length})` };
+      columns.forEach((c, i) => {
+        if (!c.total) return;
+        const col = sheet.getColumn(i + 1).letter;
+        totals[`c${i}`] = { formula: `SUM(${col}2:${col}${last})`, result: admissions.reduce((s, a) => s + (c.value(a) || 0), 0) };
+      });
+      sheet.addRow(totals).font = { bold: true };
     }
 
-    const [admissions, total] = await Promise.all([
-      Admission.find(filter)
-        .select(selectFields)
-        .populate('branchId', 'name code')
-        .populate('collegeId', 'name code')
-        .populate('courseId', 'name code')
-        .populate('agent.agentId', 'name agentType')
-        .populate('createdBy', 'firstName lastName')
-        .sort({ admissionDate: -1 })
-        .skip(skip)
-        .limit(limit),
-      Admission.countDocuments(filter),
-    ]);
+    sheet.views = [{ state: 'frozen', xSplit: 1, ySplit: 1 }];
+    sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: columns.length } };
 
-    return formatPaginationResponse(admissions, total, page, limit);
+    return workbook.xlsx.writeBuffer();
   }
 
   async findById(id, hideServiceCharge = false) {

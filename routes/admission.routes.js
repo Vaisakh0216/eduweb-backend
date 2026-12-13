@@ -32,6 +32,14 @@ router.get(
   admissionController.findAll
 );
 
+// Excel download of the filtered list — must stay above '/:id'
+router.get(
+  '/export',
+  filterByBranch,
+  hideServiceChargeForStaff,
+  admissionController.exportExcel
+);
+
 router.get(
   '/:id',
   hideServiceChargeForStaff,
