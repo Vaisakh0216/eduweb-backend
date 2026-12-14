@@ -29,10 +29,10 @@ const COLUMNS = [
   { category: 'donation', label: 'Donation', header: 'DONATION', aliases: ['DONATION', 'DONATIONS'] },
   { category: 'stationery', label: 'Stationery', header: 'STATIONERY', aliases: ['STATIONERY', 'STATONARY', 'STATIONARY'] },
   { category: 'data_collection', label: 'Data Collection', header: 'DATA COLLECTION', aliases: ['DATACOLLECTION'] },
-  { category: 'maintenance', label: 'Maintenance', header: 'MAINTENANCE', aliases: ['MAINTENANCE', 'MAINTANANCE', 'MAINTENENCE'] },
+  { category: 'maintenance', label: 'Maintenance', header: 'MAINTENANCE', aliases: ['MAINTENANCE', 'MAINTANANCE', 'MAINTENENCE', 'MAINTAINCE', 'MAINTAINANCE', 'MAINTENACE'] },
   { category: 'printing', label: 'Printing', header: 'PRINTING', aliases: ['PRINTING'] },
-  { category: 'advertisement_marketing', label: 'Advertisement & Marketing', header: 'ADVERTISEMENT & MARKETING', aliases: ['ADVERTISEMENTMARKETING', 'ADVERTISMENTMARKETING', 'ADVERTISEMENT', 'MARKETING'] },
-  { category: 'college_visit', label: 'College Visit', header: 'COLLEGE VISIT', aliases: ['COLLEGEVISIT'] },
+  { category: 'advertisement_marketing', label: 'Advertisement & Marketing', header: 'ADVERTISEMENT & MARKETING', aliases: ['ADVERTISEMENTMARKETING', 'ADVERTISMENTMARKETING', 'ADVERTIMENTMARKETING', 'ADVERTISEMENT', 'ADVERTISMENT', 'ADVERTIMENT', 'ADVERTISING', 'MARKETING'] },
+  { category: 'college_visit', label: 'College Visit', header: 'COLLEGE VISIT', aliases: ['COLLEGEVISIT', 'COLLAGEVISIT', 'COLEGEVISIT'] },
   { category: 'field_work', label: 'Field Work', header: 'FIELD WORK', aliases: ['FIELDWORK'] },
   { category: 'daily_wage', label: 'Daily Wage of Staff', header: 'DAILY WAGE OF STAFF', aliases: ['DAILYWAGEOFSTAFF', 'DAILYWAGOFSTAFF', 'DAILYWAGE', 'DAILYWAGES'] },
   { category: 'misc', label: 'Miscellaneous', header: 'MISCELLANEOUS', aliases: ['MISCELLANEOUS', 'MISCELLANOUS', 'MISC', 'OTHERS'] },
@@ -44,10 +44,35 @@ const LABELS = Object.fromEntries(COLUMNS.map((c) => [c.category, c.label]));
 
 const normalise = (text) => String(text ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
+// Edit distance between two strings (for tolerating spelling mistakes in headers)
+const editDistance = (a, b) => {
+  const prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let diag = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const temp = prev[j];
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
+      diag = temp;
+    }
+  }
+  return prev[b.length];
+};
+
 const matchColumn = (header) => {
   const key = normalise(header);
   if (!key) return null;
-  return COLUMNS.find((c) => c.aliases.includes(key)) || null;
+  const exact = COLUMNS.find((c) => c.aliases.includes(key));
+  if (exact || key.length < 5) return exact || null;
+
+  // Misspelt header: accept the closest category if it is clearly the closest
+  // (a few letters off, scaled to length) and no other category is as close
+  const allowed = Math.max(1, Math.floor(key.length / 4));
+  const ranked = COLUMNS
+    .map((c) => ({ c, d: Math.min(...c.aliases.map((a) => editDistance(key, a))) }))
+    .sort((x, y) => x.d - y.d);
+  const [best, next] = ranked;
+  return best.d <= allowed && (!next || next.d > best.d) ? best.c : null;
 };
 
 const matchMonth = (value) => {
