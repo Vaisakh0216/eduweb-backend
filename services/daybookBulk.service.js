@@ -35,6 +35,7 @@ const COLUMNS = [
   { category: 'college_visit', label: 'College Visit', header: 'COLLEGE VISIT', aliases: ['COLLEGEVISIT', 'COLLAGEVISIT', 'COLEGEVISIT'] },
   { category: 'field_work', label: 'Field Work', header: 'FIELD WORK', aliases: ['FIELDWORK'] },
   { category: 'daily_wage', label: 'Daily Wage of Staff', header: 'DAILY WAGE OF STAFF', aliases: ['DAILYWAGEOFSTAFF', 'DAILYWAGOFSTAFF', 'DAILYWAGE', 'DAILYWAGES'] },
+  { category: 'legal_expense', label: 'Legal Expense', header: 'LEGAL EXPENSE', aliases: ['LEGALEXPENSE', 'LEAGALEXPENSE', 'LEGALEXPENSES', 'LEAGALEXPENSES', 'LEGAL', 'LEAGAL', 'LEGALFEE', 'LEGALFEES'] },
   { category: 'misc', label: 'Miscellaneous', header: 'MISCELLANEOUS', aliases: ['MISCELLANEOUS', 'MISCELLANOUS', 'MISC', 'OTHERS'] },
 ];
 const IGNORED_HEADERS = ['TOTAL', 'GRANDTOTAL', 'SLNO', 'SINO', 'NO'];
